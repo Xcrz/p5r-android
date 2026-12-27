@@ -1,10 +1,7 @@
-name: Build P5R Android APK
+name: Build P3R test APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-  pull_request:
 
 permissions:
   contents: read
@@ -17,6 +14,35 @@ jobs:
       VULKAN_SDK: ${{ github.workspace }}/private/third_party/Vulkan-Headers-1.4.357
     steps:
       - uses: actions/checkout@v4
+
+      - name: Give the test app its own name and folder
+        run: |
+          python3 - << 'PY'
+          import re, pathlib
+          m = pathlib.Path("games/p5r/AndroidManifest.xml")
+          s = m.read_text(encoding="utf-8")
+          old = re.search(r'package="([^"]+)"', s).group(1)
+          new = old + ".p3r"
+          s = s.replace('android:name=".', 'android:name="' + old + '.')
+          s = s.replace('package="' + old + '"', 'package="' + new + '"')
+          s = s.replace('android:authorities="' + old, 'android:authorities="' + new)
+          s = re.sub(r'android:label="([^"]*)"', r'android:label="\1 (P3R test)"', s)
+          m.write_text(s, encoding="utf-8")
+          print("Package:", old, "->", new)
+
+          count = 0
+          for top in ("games/p5r", "runtime", "android"):
+              for f in pathlib.Path(top).rglob("*"):
+                  if f.suffix not in (".java", ".cpp", ".h", ".c", ".xml"):
+                      continue
+                  data = f.read_bytes()
+                  if b"Persona 5 Royal" in data:
+                      f.write_bytes(data.replace(b"Persona 5 Royal", b"P3R Test"))
+                      print("Folder name changed in", f)
+                      count += 1
+          if count == 0:
+              raise SystemExit("Folder name not found, stopping")
+          PY
 
       - uses: actions/setup-java@v4
         with:
@@ -50,35 +76,18 @@ jobs:
       - name: Build the shader translator
         run: docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 sh games/p5r/tools/build_harness_android.sh
 
-      # Optional repository secrets: P5R_KEYSTORE_BASE64 (base64 of a JKS), P5R_KEYSTORE_PASSWORD,
-      # P5R_KEY_ALIAS and P5R_KEY_PASSWORD. Without them the build uses a generated debug key.
       - name: Prepare signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.P5R_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.P5R_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.P5R_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.P5R_KEY_PASSWORD }}
         run: |
           mkdir -p "$HOME/.android"
-          if [ -n "${KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/p5r.jks"
-            {
-              echo "P5R_KEYSTORE=$HOME/.android/p5r.jks"
-              echo "P5R_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-android}"
-              echo "P5R_KEY_ALIAS=${KEY_ALIAS:-androiddebugkey}"
-              echo "P5R_KEY_PASSWORD=${KEY_PASSWORD:-${KEYSTORE_PASSWORD:-android}}"
-            } >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android \
-              -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build APK
         run: bash games/p5r/tools/build_android.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: p5r-apk-nce
+          name: p3r-test-apk
           path: private/p5r/apk_nce/p5r.apk
           if-no-files-found: error
